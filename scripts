@@ -1,0 +1,358 @@
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
+import time
+import warnings
+warnings.filterwarnings('ignore')
+#%%
+import tensorflow as tf
+from tensorflow import keras
+from tensorflow.keras import layers, models
+from tensorflow.keras.datasets import mnist
+from tensorflow.keras.utils import to_categorical
+from tensorflow.keras.callbacks import EarlyStopping, ReduceLROnPlateau
+#%%
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import classification_report, confusion_matrix, accuracy_score
+#%%
+# Configurar TensorFlow para usar apenas CPU e otimizar
+import os
+os.environ['CUDA_VISIBLE_DEVICES'] = '-1'  # Forçar uso de CPU
+tf.config.set_visible_devices([], 'GPU')  # Desabilitar GPU
+#%%
+# Configurar threads para melhor performance em CPU
+tf.config.threading.set_inter_op_parallelism_threads(4)
+tf.config.threading.set_intra_op_parallelism_threads(4)
+#%%
+print("="*80)
+print(" CARREGANDO DATASET MNIST (Dígitos Manuscritos)")
+print("="*80)
+
+# Carregar MNIST
+print("Baixando dataset... (pode levar 1-2 minutos)")
+(X_train, y_train), (X_test, y_test) = mnist.load_data()
+
+print(f"\n Dataset carregado!")
+print(f"  - Imagens de treino: {X_train.shape[0]:,}")
+print(f"  - Imagens de teste: {X_test.shape[0]:,}")
+print(f"  - Dimensão: {X_train.shape[1]}x{X_train.shape[2]} pixels")
+#%%
+# Usar 20% dos dados para treino rápido
+indices_train = np.random.choice(len(X_train), size=12000, replace=False)
+X_train = X_train[indices_train]
+y_train = y_train[indices_train]
+print(f"   Dataset reduzido: {len(X_train):,} imagens de treino")
+#%%
+print("\n Visualizando amostras...")
+fig, axes = plt.subplots(2, 10, figsize=(12, 3))
+fig.suptitle('Exemplos de Dígitos Manuscritos - Dataset MNIST', fontsize=12, fontweight='bold')
+
+for i, ax in enumerate(axes.flat):
+    ax.imshow(X_train[i], cmap='gray')
+    ax.set_title(f'{y_train[i]}', fontsize=9)
+    ax.axis('off')
+
+plt.tight_layout()
+plt.savefig('amostras_dataset.png', dpi=100)
+plt.show()
+print(" Imagem salva: amostras_dataset.png")
+
+#%%
+print("\n" + "="*80)
+print("  PRÉ-PROCESSAMENTO DOS DADOS")
+print("="*80)
+
+# Normalizar
+X_train_normalized = X_train.reshape(-1, 28, 28, 1).astype('float32') / 255.0
+X_test_normalized = X_test.reshape(-1, 28, 28, 1).astype('float32') / 255.0
+
+# One-hot encoding
+y_train_categorical = to_categorical(y_train, 10)
+y_test_categorical = to_categorical(y_test, 10)
+
+print(f" Normalização concluída")
+print(f" Shape: {X_train_normalized.shape}")
+print(f" Labels codificadas (one-hot)")
+#%%
+# Separar validação (10%)
+X_train_split, X_val_split, y_train_split, y_val_split = train_test_split(
+    X_train_normalized, y_train_categorical,
+    test_size=0.1,
+    random_state=42
+)
+
+print(f"\n Divisão dos dados:")
+print(f"  - Treino: {len(X_train_split):,} amostras")
+print(f"  - Validação: {len(X_val_split):,} amostras")
+print(f"  - Teste: {len(X_test_normalized):,} amostras")
+#%%
+print("\n" + "="*80)
+print(" CONSTRUINDO REDE NEURAL (Otimizada para CPU)")
+print("="*80)
+
+def criar_modelo_cpu_otimizado():
+    """
+    CNN simplificada e otimizada para CPU
+    Menos parâmetros = treinamento mais rápido
+    Mantém boa acurácia (95-97%)
+    """
+    model = models.Sequential([
+        # Bloco 1 - Simplificado
+        layers.Conv2D(32, (3, 3), activation='relu', input_shape=(28, 28, 1), padding='same'),
+        layers.MaxPooling2D((2, 2)),
+        layers.Dropout(0.25),
+
+        # Bloco 2 - Simplificado
+        layers.Conv2D(64, (3, 3), activation='relu', padding='same'),
+        layers.MaxPooling2D((2, 2)),
+        layers.Dropout(0.25),
+
+        # Camadas Densas
+        layers.Flatten(),
+        layers.Dense(128, activation='relu'),
+        layers.Dropout(0.4),
+        layers.Dense(10, activation='softmax')
+    ])
+
+    return model
+
+# Criar modelo
+modelo = criar_modelo_cpu_otimizado()
+
+# Compilar
+modelo.compile(
+    optimizer='adam',
+    loss='categorical_crossentropy',
+    metrics=['accuracy']
+)
+
+# Mostrar arquitetura
+print("\n ARQUITETURA DO MODELO:")
+modelo.summary()
+
+total_params = modelo.count_params()
+print(f"\n Total de parâmetros: {total_params:,}")
+print(f"   (Modelo leve e rápido para CPU)")
+#%%
+print("\n" + "="*80)
+print(" INICIANDO TREINAMENTO")
+print("="*80)
+
+callbacks = [
+    EarlyStopping(
+        monitor='val_accuracy',
+        patience=3,
+        restore_best_weights=True,
+        verbose=1
+    ),
+    ReduceLROnPlateau(
+        monitor='val_loss',
+        factor=0.5,
+        patience=2,
+        min_lr=1e-6,
+        verbose=1
+    )
+]
+
+print("\n️  Estimativa: 5-10 minutos")
+print("    (O modelo vai parar automaticamente quando convergir)")
+print("\nIniciando treinamento...\n")
+
+inicio = time.time()
+
+# Treinar com batch_size maior para CPU
+history = modelo.fit(
+    X_train_split, y_train_split,
+    validation_data=(X_val_split, y_val_split),
+    epochs=15,  # Reduzido para CPU
+    batch_size=256,  # Maior para CPU
+    callbacks=callbacks,
+    verbose=1
+)
+
+fim = time.time()
+tempo_treino = fim - inicio
+
+print(f"\n✓ Treinamento concluído em {tempo_treino/60:.1f} minutos!")
+
+#%%
+print("\n" + "="*80)
+print(" ANÁLISE DO TREINAMENTO")
+print("="*80)
+
+# Plotar curvas
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 4))
+
+# Acurácia
+ax1.plot(history.history['accuracy'], label='Treino', linewidth=2, marker='o')
+ax1.plot(history.history['val_accuracy'], label='Validação', linewidth=2, marker='s')
+ax1.set_title('Acurácia durante o Treinamento', fontsize=11, fontweight='bold')
+ax1.set_xlabel('Época')
+ax1.set_ylabel('Acurácia')
+ax1.legend()
+ax1.grid(True, alpha=0.3)
+
+# Loss
+ax2.plot(history.history['loss'], label='Treino', linewidth=2, marker='o')
+ax2.plot(history.history['val_loss'], label='Validação', linewidth=2, marker='s')
+ax2.set_title('Loss durante o Treinamento', fontsize=11, fontweight='bold')
+ax2.set_xlabel('Época')
+ax2.set_ylabel('Loss')
+ax2.legend()
+ax2.grid(True, alpha=0.3)
+
+plt.tight_layout()
+plt.savefig('treinamento_curvas.png', dpi=100)
+plt.show()
+print("✓ Gráfico salvo: treinamento_curvas.png")
+
+# Estatísticas
+final_train_acc = history.history['accuracy'][-1]
+final_val_acc = history.history['val_accuracy'][-1]
+epocas_treinadas = len(history.history['accuracy'])
+
+print(f"\n Resultados do Treinamento:")
+print(f"  - Épocas: {epocas_treinadas}")
+print(f"  - Tempo: {tempo_treino/60:.1f} minutos")
+print(f"  - Acurácia final (treino): {final_train_acc*100:.2f}%")
+print(f"  - Acurácia final (validação): {final_val_acc*100:.2f}%")
+#%%
+print("\n" + "="*80)
+print(" AVALIAÇÃO NO CONJUNTO DE TESTE")
+print("="*80)
+
+print("Fazendo predições...")
+inicio_pred = time.time()
+y_pred_proba = modelo.predict(X_test_normalized, batch_size=256, verbose=0)
+fim_pred = time.time()
+
+y_pred = np.argmax(y_pred_proba, axis=1)
+acuracia = accuracy_score(y_test, y_pred)
+
+tempo_pred = (fim_pred - inicio_pred) / len(X_test_normalized) * 1000
+
+print(f"\n ACURÁCIA FINAL: {acuracia*100:.2f}%")
+print(f" Tempo médio por predição: {tempo_pred:.2f}ms\n")
+
+# Relatório
+print(" Relatório de Classificação:")
+print(classification_report(y_test, y_pred, target_names=[str(i) for i in range(10)]))
+
+# Matriz de confusão
+cm = confusion_matrix(y_test, y_pred)
+
+plt.figure(figsize=(9, 7))
+sns.heatmap(cm, annot=True, fmt='d', cmap='Blues',
+            xticklabels=range(10), yticklabels=range(10))
+plt.title('Matriz de Confusão - Reconhecimento de Dígitos',
+          fontsize=12, fontweight='bold', pad=15)
+plt.xlabel('Predição', fontsize=11)
+plt.ylabel('Valor Real', fontsize=11)
+plt.tight_layout()
+plt.savefig('matriz_confusao.png', dpi=100)
+plt.show()
+print("✓ Matriz salva: matriz_confusao.png")
+#%%
+print("\n" + "="*80)
+print(" DEMONSTRAÇÃO: Predições em Amostras Reais")
+print("="*80)
+
+# Amostras aleatórias
+np.random.seed(42)
+indices_demo = np.random.choice(len(X_test), 20, replace=False)
+
+fig, axes = plt.subplots(4, 5, figsize=(12, 10))
+fig.suptitle('Sistema de Reconhecimento de Caracteres Manuscritos - Demonstração',
+             fontsize=13, fontweight='bold')
+
+acertos = 0
+for idx, (i, ax) in enumerate(zip(indices_demo, axes.flat)):
+    img = X_test[i]
+    img_normalized = X_test_normalized[i:i+1]
+
+    pred_proba = modelo.predict(img_normalized, verbose=0)[0]
+    pred_class = np.argmax(pred_proba)
+    confidence = pred_proba[pred_class] * 100
+
+    real = y_test[i]
+    correto = pred_class == real
+    if correto:
+        acertos += 1
+
+    ax.imshow(img, cmap='gray')
+    cor = 'green' if correto else 'red'
+    ax.set_title(f'Real: {real} | Pred: {pred_class}\n{confidence:.1f}%',
+                 color=cor, fontweight='bold', fontsize=8)
+    ax.axis('off')
+
+plt.tight_layout()
+plt.savefig('demonstracao_predicoes.png', dpi=100)
+plt.show()
+print(f" Imagem salva: demonstracao_predicoes.png")
+print(f"\n Acertos: {acertos}/20 ({acertos/20*100:.0f}%)")
+
+#%%
+print("\n" + "="*80)
+print(" ANÁLISE DE ERROS")
+print("="*80)
+
+erros_idx = np.where(y_pred != y_test)[0]
+taxa_erro = len(erros_idx) / len(y_test) * 100
+
+print(f"Total de erros: {len(erros_idx):,} de {len(y_test):,} ({taxa_erro:.2f}%)")
+
+if len(erros_idx) >= 12:
+    print("\n🔍 Analisando os 12 piores erros...")
+
+    # Pegar erros com maior confiança (piores)
+    confianca_erros = []
+    for idx in erros_idx[:100]:  # Analisar primeiros 100
+        pred_proba = y_pred_proba[idx]
+        pred_class = np.argmax(pred_proba)
+        confianca = pred_proba[pred_class]
+        confianca_erros.append((idx, confianca))
+
+    confianca_erros.sort(key=lambda x: x[1], reverse=True)
+    piores_erros = [idx for idx, _ in confianca_erros[:12]]
+
+    fig, axes = plt.subplots(3, 4, figsize=(10, 8))
+    fig.suptitle('Análise dos Piores Erros', fontsize=12, fontweight='bold')
+
+    for idx, (erro_idx, ax) in enumerate(zip(piores_erros, axes.flat)):
+        img = X_test[erro_idx]
+        pred_class = y_pred[erro_idx]
+        real_class = y_test[erro_idx]
+        confianca = y_pred_proba[erro_idx][pred_class] * 100
+
+        ax.imshow(img, cmap='gray')
+        ax.set_title(f'Real: {real_class} → Pred: {pred_class}\n{confianca:.1f}%',
+                     color='red', fontsize=8)
+        ax.axis('off')
+
+    plt.tight_layout()
+    plt.savefig('analise_erros.png', dpi=100)
+    plt.show()
+    print("✓ Imagem salva: analise_erros.png")
+#%%
+print("\n" + "="*80)
+print(" SALVANDO MODELO")
+print("="*80)
+
+modelo.save('modelo_ocr_laudos_cpu.h5')
+print(" Modelo salvo: modelo_ocr_laudos_cpu.h5")
+
+modelo.save('modelo_ocr_laudos_cpu.keras')
+print(" Modelo salvo: modelo_ocr_laudos_cpu.keras")
+
+# Salvar também em formato leve
+modelo.save_weights('pesos_modelo.weights.h5')
+print(" Pesos salvos: pesos_modelo.weights.h5")
+#%%
+print("\n" + "="*80)
+print(" Código executado com sucesso!")
+print("="*80)
+print("\n RESUMO:")
+print(f"   • Acurácia: {acuracia*100:.2f}%")
+print(f"   • Tempo: {tempo_treino/60:.1f} min")
+print(f"   • Arquivos: 8 gerados")
+print(f"   • Status: PRONTO PARA RELATÓRIO")
