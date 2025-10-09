@@ -1,0 +1,518 @@
+
+import sys
+import warnings
+
+warnings.filterwarnings('ignore')
+
+print("=" * 80)
+print(" SISTEMA DUPLO DE LEITURA DE LAUDOS")
+print("   Modelo 1: MNIST (números)")
+print("   Modelo 2: EMNIST (letras + números)")
+print("=" * 80)
+
+
+try:
+    import numpy as np
+    import cv2
+    from PIL import Image
+    import matplotlib.pyplot as plt
+    from tensorflow import keras
+    import urllib.request
+    import pytesseract
+    import re
+    from datetime import datetime
+except ImportError as e:
+    print(f"\n Erro: {e}")
+    print("pip install opencv-python pillow tensorflow pytesseract")
+    sys.exit(1)
+
+import os
+
+print("Pasta atual:", os.getcwd())
+print("\nArquivos na pasta:")
+for arquivo in os.listdir('.'):
+    if arquivo.endswith('.h5') or arquivo.endswith('.keras'):
+        print(f"  - {arquivo}")
+
+
+print("\n Carregando modelos...")
+
+# Modelo 1: MNIST (números)
+modelo_mnist = None
+modelo_emnist = None
+classes_emnist = None
+
+if os.path.exists('modelo_ocr_laudos_cpu.h5'):
+    try:
+        modelo_mnist = keras.models.load_model('modelo_ocr_laudos_cpu.h5')
+        print(" Modelo MNIST carregado (números 0-9)")
+    except Exception as e:
+        print(f"  Erro ao carregar MNIST: {e}")
+else:
+    print("  Modelo MNIST não encontrado")
+
+# Modelo 2: EMNIST (letras + números)
+if os.path.exists('modelo_emnist_letras_numeros.h5'):
+    try:
+        modelo_emnist = keras.models.load_model('modelo_emnist_letras_numeros.h5')
+        print(" Modelo EMNIST carregado (letras A-Z + números)")
+
+        # Carregar mapeamento de classes
+        if os.path.exists('classes_emnist.npy'):
+            classes_emnist = np.load('classes_emnist.npy', allow_pickle=True)
+            print(f" Mapeamento de classes carregado ({len(classes_emnist)} classes)")
+        else:
+            print("  Arquivo classes_emnist.npy não encontrado")
+
+    except Exception as e:
+        print(f"  Erro ao carregar EMNIST: {e}")
+else:
+    print("  Modelo EMNIST não encontrado")
+
+if modelo_mnist is None and modelo_emnist is None:
+    print("\n ERRO: Nenhum modelo encontrado!")
+    print("   Execute primeiro os scripts de treinamento.")
+    sys.exit(1)
+
+print(f"\n Status:")
+print(f"  MNIST: {' Ativo' if modelo_mnist else ' Inativo'}")
+print(f"  EMNIST: {' Ativo' if modelo_emnist else ' Inativo'}")
+
+
+
+def baixar_imagem(url):
+    try:
+        print(f"\n Baixando: {url}")
+        req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
+        with urllib.request.urlopen(req) as response:
+            img_array = np.asarray(bytearray(response.read()), dtype=np.uint8)
+            img = cv2.imdecode(img_array, cv2.IMREAD_COLOR)
+
+        if img is None:
+            raise ValueError("Erro ao decodificar")
+
+        print(" Imagem baixada!")
+        return cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+    except Exception as e:
+        print(f" Erro: {e}")
+        return None
+
+
+def carregar_imagem_local(caminho):
+    try:
+        print(f"\n Carregando: {caminho}")
+
+        if not os.path.exists(caminho):
+            raise FileNotFoundError(f"Arquivo não encontrado")
+
+        img = cv2.imread(caminho)
+        if img is None:
+            raise ValueError("Erro ao ler imagem")
+
+        print(" Imagem carregada!")
+        return cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+    except Exception as e:
+        print(f" Erro: {e}")
+        return None
+
+
+def preprocessar_ocr(imagem):
+    print("\n  Pré-processando...")
+
+    if len(imagem.shape) == 3:
+        gray = cv2.cvtColor(imagem, cv2.COLOR_RGB2GRAY)
+    else:
+        gray = imagem.copy()
+
+    # Redimensionar se muito grande
+    altura, largura = gray.shape
+    if largura > 2000:
+        fator = 2000 / largura
+        nova_largura = 2000
+        nova_altura = int(altura * fator)
+        gray = cv2.resize(gray, (nova_largura, nova_altura))
+
+    # Threshold adaptativo
+    thresh = cv2.adaptiveThreshold(
+        gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+        cv2.THRESH_BINARY, 11, 2
+    )
+
+    # Remover ruído
+    denoised = cv2.fastNlMeansDenoising(thresh, None, 10, 7, 21)
+
+    print(" Pré-processamento concluído!")
+    return denoised
+
+
+def extrair_texto_tesseract(imagem):
+    print("\n Extraindo texto (Tesseract OCR)...")
+
+    config = r'--oem 3 --psm 6'
+
+    try:
+        texto = pytesseract.image_to_string(imagem, lang='por', config=config)
+
+        if not texto.strip():
+            texto = pytesseract.image_to_string(imagem, lang='eng', config=config)
+
+        if texto.strip():
+            print(f" Texto extraído: {len(texto)} caracteres")
+            return texto
+        else:
+            print("  Nenhum texto encontrado")
+            return ""
+
+    except Exception as e:
+        print(f" Erro OCR: {e}")
+        return ""
+
+
+def detectar_campos(texto):
+    print("\n🔍 Analisando campos...")
+
+    campos = {
+        'paciente': [],
+        'cid': [],
+        'diagnostico': [],
+        'data': [],
+        'medico': [],
+        'crm': []
+    }
+
+    linhas = texto.split('\n')
+
+    for linha in linhas:
+        linha_lower = linha.lower()
+
+        if any(p in linha_lower for p in ['paciente:', 'nome:']):
+            campos['paciente'].append(linha.strip())
+
+        cids = re.findall(r'\b[A-Z]\d{2}\.?\d?\b', linha)
+        if cids:
+            campos['cid'].extend(cids)
+
+        if any(p in linha_lower for p in ['diagnóstico', 'diagnostico', 'conclusão']):
+            campos['diagnostico'].append(linha.strip())
+
+        datas = re.findall(r'\d{2}/\d{2}/\d{4}', linha)
+        if datas:
+            campos['data'].extend(datas)
+
+        if any(p in linha_lower for p in ['dr.', 'dra.', 'médico']):
+            campos['medico'].append(linha.strip())
+
+        crm = re.findall(r'CRM[:\s-]*\d+', linha, re.IGNORECASE)
+        if crm:
+            campos['crm'].extend(crm)
+
+    total = sum(1 for v in campos.values() if v)
+    print(f" {total} tipo(s) de campo identificado(s)")
+
+    return campos
+
+
+def reconhecer_com_ambos_modelos(imagem):
+
+    print("\n RECONHECIMENTO COM DUPLO MODELO")
+    print("=" * 60)
+
+    if len(imagem.shape) == 3:
+        gray = cv2.cvtColor(imagem, cv2.COLOR_RGB2GRAY)
+    else:
+        gray = imagem.copy()
+
+    # Detectar contornos
+    _, thresh = cv2.threshold(gray, 127, 255, cv2.THRESH_BINARY_INV)
+    contornos, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+    resultados_mnist = []
+    resultados_emnist = []
+
+    print(f" Processando {len(contornos)} contornos...")
+
+    for cnt in contornos:
+        x, y, w, h = cv2.boundingRect(cnt)
+
+        # Filtrar por tamanho
+        if 5 < w < 200 and 10 < h < 200:
+            roi = gray[y:y + h, x:x + w]
+            roi_resized = cv2.resize(roi, (28, 28))
+            roi_norm = roi_resized.reshape(1, 28, 28, 1).astype('float32') / 255.0
+
+            # MODELO 1: MNIST (apenas números)
+            if modelo_mnist:
+                pred_mnist = modelo_mnist.predict(roi_norm, verbose=0)
+                classe_mnist = np.argmax(pred_mnist)
+                conf_mnist = np.max(pred_mnist) * 100
+
+                if conf_mnist > 70:
+                    resultados_mnist.append({
+                        'char': str(classe_mnist),
+                        'confianca': conf_mnist,
+                        'posicao': (x, y),
+                        'tipo': 'número'
+                    })
+
+            # MODELO 2: EMNIST (letras + números)
+            if modelo_emnist and classes_emnist is not None:
+                pred_emnist = modelo_emnist.predict(roi_norm, verbose=0)
+                classe_emnist = np.argmax(pred_emnist)
+                conf_emnist = np.max(pred_emnist) * 100
+
+                if conf_emnist > 60 and classe_emnist < len(classes_emnist):
+                    char_emnist = classes_emnist[classe_emnist]
+                    tipo = 'número' if char_emnist.isdigit() else 'letra'
+
+                    resultados_emnist.append({
+                        'char': char_emnist,
+                        'confianca': conf_emnist,
+                        'posicao': (x, y),
+                        'tipo': tipo
+                    })
+
+    # Ordenar por posição
+    resultados_mnist.sort(key=lambda r: (r['posicao'][1] // 50, r['posicao'][0]))
+    resultados_emnist.sort(key=lambda r: (r['posicao'][1] // 50, r['posicao'][0]))
+
+    print(f"\n RESULTADOS:")
+    print(f"  MNIST (números): {len(resultados_mnist)} caracteres")
+    print(f"  EMNIST (letras+números): {len(resultados_emnist)} caracteres")
+
+    # Estatísticas EMNIST
+    if resultados_emnist:
+        letras = sum(1 for r in resultados_emnist if r['tipo'] == 'letra')
+        numeros = sum(1 for r in resultados_emnist if r['tipo'] == 'número')
+        print(f"     Letras: {letras} | Números: {numeros}")
+
+    return resultados_mnist, resultados_emnist
+
+
+def visualizar_resultados_duplos(img_original, img_processada, texto, campos,
+                                 res_mnist, res_emnist):
+    print("\n Gerando visualização comparativa...")
+
+    fig = plt.figure(figsize=(18, 12))
+    gs = fig.add_gridspec(3, 2, hspace=0.3, wspace=0.3)
+
+    # 1. Imagem Original
+    ax1 = fig.add_subplot(gs[0, 0])
+    ax1.imshow(img_original)
+    ax1.set_title('1. Imagem Original', fontsize=12, fontweight='bold')
+    ax1.axis('off')
+
+    # 2. Imagem Pré-processada
+    ax2 = fig.add_subplot(gs[0, 1])
+    ax2.imshow(img_processada, cmap='gray')
+    ax2.set_title('2. Pré-processada (OCR)', fontsize=12, fontweight='bold')
+    ax2.axis('off')
+
+    # 3. Texto Extraído (Tesseract)
+    ax3 = fig.add_subplot(gs[1, 0])
+    ax3.axis('off')
+    ax3.set_title('3. Texto (Tesseract OCR)', fontsize=12, fontweight='bold')
+
+    texto_preview = texto[:400] + "..." if len(texto) > 400 else texto
+    if not texto.strip():
+        texto_preview = "️ Nenhum texto extraído"
+
+    ax3.text(0.05, 0.95, texto_preview,
+             transform=ax3.transAxes, fontsize=8,
+             verticalalignment='top', fontfamily='monospace',
+             bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.3))
+
+    # 4. Campos Identificados
+    ax4 = fig.add_subplot(gs[1, 1])
+    ax4.axis('off')
+    ax4.set_title('4. Campos Médicos', fontsize=12, fontweight='bold')
+
+    campos_txt = " ANÁLISE:\n\n"
+    if campos['cid']:
+        campos_txt += f" CIDs: {', '.join(set(campos['cid']))}\n\n"
+    if campos['data']:
+        campos_txt += f" Datas: {', '.join(set(campos['data']))}\n\n"
+    if campos['paciente']:
+        campos_txt += f" Paciente:\n{campos['paciente'][0][:40]}\n\n"
+    if not any(campos.values()):
+        campos_txt += " Nenhum campo identificado"
+
+    ax4.text(0.05, 0.95, campos_txt,
+             transform=ax4.transAxes, fontsize=9,
+             verticalalignment='top', fontfamily='monospace',
+             bbox=dict(boxstyle='round', facecolor='lightblue', alpha=0.3))
+
+    # 5. Resultados MNIST
+    ax5 = fig.add_subplot(gs[2, 0])
+    ax5.axis('off')
+    ax5.set_title('5. Modelo MNIST (Números)', fontsize=12, fontweight='bold')
+
+    mnist_txt = " MODELO 1 - MNIST:\n\n"
+    if res_mnist:
+        mnist_txt += f"Total: {len(res_mnist)} números\n\n"
+        mnist_txt += "Reconhecidos:\n"
+        chars_mnist = "".join(r['char'] for r in res_mnist[:50])
+        mnist_txt += f"{chars_mnist}\n"
+        if len(res_mnist) > 50:
+            mnist_txt += f"... (+{len(res_mnist) - 50} mais)"
+    else:
+        mnist_txt += " Modelo não disponível\nou nenhum número detectado"
+
+    ax5.text(0.05, 0.95, mnist_txt,
+             transform=ax5.transAxes, fontsize=9,
+             verticalalignment='top', fontfamily='monospace',
+             bbox=dict(boxstyle='round', facecolor='lightgreen', alpha=0.3))
+
+    # 6. Resultados EMNIST
+    ax6 = fig.add_subplot(gs[2, 1])
+    ax6.axis('off')
+    ax6.set_title('6. Modelo EMNIST (Letras+Números)', fontsize=12, fontweight='bold')
+
+    emnist_txt = " MODELO 2 - EMNIST:\n\n"
+    if res_emnist:
+        letras = sum(1 for r in res_emnist if r['tipo'] == 'letra')
+        numeros = sum(1 for r in res_emnist if r['tipo'] == 'número')
+        emnist_txt += f"Letras: {letras} | Números: {numeros}\n\n"
+        emnist_txt += "Reconhecidos:\n"
+        chars_emnist = "".join(r['char'] for r in res_emnist[:50])
+        emnist_txt += f"{chars_emnist}\n"
+        if len(res_emnist) > 50:
+            emnist_txt += f"... (+{len(res_emnist) - 50} mais)"
+    else:
+        emnist_txt += " Modelo não disponível\nou nenhum caractere detectado"
+
+    ax6.text(0.05, 0.95, emnist_txt,
+             transform=ax6.transAxes, fontsize=9,
+             verticalalignment='top', fontfamily='monospace',
+             bbox=dict(boxstyle='round', facecolor='lightyellow', alpha=0.3))
+
+    plt.suptitle('Análise Completa - Sistema Duplo (MNIST + EMNIST)',
+                 fontsize=15, fontweight='bold', y=0.98)
+
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    filename = f'analise_dupla_{timestamp}.png'
+    plt.savefig(filename, dpi=150, bbox_inches='tight')
+    print(f" Salvo: {filename}")
+
+    plt.show()
+
+
+
+def processar_laudo_duplo(caminho_ou_url):
+    print("\n" + "=" * 80)
+    print(" PROCESSAMENTO COMPLETO - SISTEMA DUPLO")
+    print("=" * 80)
+
+    # 1. Carregar
+    if caminho_ou_url.startswith('http'):
+        img_original = baixar_imagem(caminho_ou_url)
+    else:
+        img_original = carregar_imagem_local(caminho_ou_url)
+
+    if img_original is None:
+        print("\n Falha ao carregar imagem")
+        return None
+
+    print(f"   Dimensões: {img_original.shape[1]}x{img_original.shape[0]}")
+
+    # 2. Pré-processar
+    img_processada = preprocessar_ocr(img_original)
+
+    # 3. OCR Tesseract
+    texto = extrair_texto_tesseract(img_processada)
+
+    # 4. Detectar campos
+    campos = detectar_campos(texto)
+
+    # 5. Reconhecer com ambos modelos
+    res_mnist, res_emnist = reconhecer_com_ambos_modelos(img_processada)
+
+    # 6. Visualizar
+    visualizar_resultados_duplos(img_original, img_processada, texto,
+                                 campos, res_mnist, res_emnist)
+
+    # 7. Resumo
+    print("\n" + "=" * 80)
+    print(" RESUMO COMPARATIVO")
+    print("=" * 80)
+    print(f"\n Tesseract OCR: {len(texto)} caracteres")
+    print(f" MNIST (números): {len(res_mnist)} detectados")
+    print(f" EMNIST (letras+números): {len(res_emnist)} detectados")
+
+    if res_emnist:
+        letras = sum(1 for r in res_emnist if r['tipo'] == 'letra')
+        numeros = sum(1 for r in res_emnist if r['tipo'] == 'número')
+        print(f"   └─ Letras: {letras} | Números: {numeros}")
+
+    if campos['cid']:
+        print(f"\n CIDs: {', '.join(set(campos['cid']))}")
+
+    print("\n VANTAGEM DO SISTEMA DUPLO:")
+    print("    MNIST: Alta precisão em números")
+    print("    EMNIST: Reconhece também letras")
+    print("    Tesseract: Contexto completo do texto")
+
+    return {
+        'imagem_original': img_original,
+        'imagem_processada': img_processada,
+        'texto': texto,
+        'campos': campos,
+        'mnist': res_mnist,
+        'emnist': res_emnist
+    }
+
+
+def main():
+    print("\n" + "=" * 80)
+    print(" SISTEMA DUPLO DE LEITURA DE LAUDOS")
+    print("   Combina 2 modelos para máxima precisão")
+    print("=" * 80)
+
+    print("\n Digite o caminho ou URL do laudo:")
+    print("   Exemplos:")
+    print("   • https://exemplo.com/laudo.jpg")
+    print("   • /home/usuario/laudo.jpg")
+    print("   • laudo.jpg")
+
+    print("\n" + "-" * 80)
+
+    caminho = input("\n Caminho ou URL: ").strip()
+
+    if not caminho:
+        print("\n Nenhum caminho fornecido")
+        return
+
+    resultado = processar_laudo_duplo(caminho)
+
+    if resultado:
+        print("\n" + "=" * 80)
+        print(" PROCESSAMENTO CONCLUÍDO!")
+        print("=" * 80)
+        print("\n Gráfico comparativo salvo.")
+        print(" Arquivo: analise_dupla_[timestamp].png")
+    else:
+        print("\n" + "=" * 80)
+        print(" PROCESSAMENTO FALHOU")
+        print("=" * 80)
+
+    print("\n" + "-" * 80)
+    resposta = input("\n Processar outro? (s/n): ").strip().lower()
+
+    if resposta in ['s', 'sim']:
+        main()
+    else:
+        print("\n Obrigado!")
+        print("=" * 80)
+
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        print("\n\n️  Interrompido.")
+        print(" Até logo!")
+    except Exception as e:
+        print(f"\n Erro: {e}")
+        import traceback
+
+        traceback.print_exc()
