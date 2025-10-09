@@ -1,0 +1,142 @@
+import numpy as np
+import tensorflow_datasets as tfds
+import time
+
+print("="*80)
+print("CONVERSÃO RÁPIDA EMNIST -> NUMPY")
+print("="*80)
+
+
+print("\nCarregando EMNIST do cache local...")
+inicio = time.time()
+
+ds_train = tfds.load('emnist/byclass', split='train[:10000]', as_supervised=True, batch_size=1000)
+ds_test = tfds.load('emnist/byclass', split='test[:2000]', as_supervised=True, batch_size=1000)
+
+print(f"Tempo: {time.time()-inicio:.1f}s")
+print("\nConvertendo para NumPy arrays...")
+print("Processando em batches (rápido)...\n")
+
+inicio = time.time()
+
+# Treino
+X_train_list = []
+y_train_list = []
+
+print("Treino:")
+for batch_idx, (images, labels) in enumerate(tfds.as_numpy(ds_train)):
+    X_train_list.append(images)
+    y_train_list.append(labels)
+    print(f"  Batch {batch_idx+1}: {len(images)} imagens")
+
+X_train = np.concatenate(X_train_list, axis=0).squeeze()
+y_train = np.concatenate(y_train_list, axis=0)
+
+# Teste
+X_test_list = []
+y_test_list = []
+
+print("\nTeste:")
+for batch_idx, (images, labels) in enumerate(tfds.as_numpy(ds_test)):
+    X_test_list.append(images)
+    y_test_list.append(labels)
+    print(f"  Batch {batch_idx+1}: {len(images)} imagens")
+
+X_test = np.concatenate(X_test_list, axis=0).squeeze()
+y_test = np.concatenate(y_test_list, axis=0)
+
+tempo_conversao = time.time() - inicio
+
+print(f"\nTempo de conversão: {tempo_conversao:.1f}s")
+
+print("\nSalvando arrays em disco...")
+
+np.save('emnist_X_train.npy', X_train)
+np.save('emnist_y_train.npy', y_train)
+np.save('emnist_X_test.npy', X_test)
+np.save('emnist_y_test.npy', y_test)
+
+print("\nArquivos salvos:")
+print(f"  - emnist_X_train.npy ({X_train.nbytes/1024/1024:.1f} MB)")
+print(f"  - emnist_y_train.npy ({y_train.nbytes/1024:.1f} KB)")
+print(f"  - emnist_X_test.npy ({X_test.nbytes/1024/1024:.1f} MB)")
+print(f"  - emnist_y_test.npy ({y_test.nbytes/1024:.1f} KB)")
+
+num_classes = len(np.unique(y_train))
+
+print("\n" + "="*80)
+print("INFORMAÇÕES DO DATASET")
+print("="*80)
+print(f"\nTreino: {X_train.shape[0]:,} imagens de {X_train.shape[1]}x{X_train.shape[2]}")
+print(f"Teste: {X_test.shape[0]:,} imagens")
+print(f"Classes: {num_classes}")
+print(f"Tipo: {X_train.dtype}")
+print(f"Range: [{X_train.min()}, {X_train.max()}]")
+
+# Verificar algumas classes
+print(f"\nPrimeiras 20 labels únicos: {np.unique(y_train)[:20]}")
+
+
+import matplotlib.pyplot as plt
+
+print("\nGerando visualização...")
+
+fig, axes = plt.subplots(3, 10, figsize=(15, 5))
+fig.suptitle('Amostras EMNIST Convertidas', fontsize=14, fontweight='bold')
+
+for i, ax in enumerate(axes.flat):
+    ax.imshow(X_train[i], cmap='gray')
+    ax.set_title(f'Classe: {y_train[i]}', fontsize=9)
+    ax.axis('off')
+
+plt.tight_layout()
+plt.savefig('emnist_amostras_convertidas.png', dpi=100)
+plt.show()
+
+print("Imagem salva: emnist_amostras_convertidas.png")
+
+
+print("\nCriando mapeamento de classes...")
+
+# EMNIST byclass tem 62 classes: 0-9, A-Z, a-z
+classes_nomes = []
+for i in range(10):  # 0-9
+    classes_nomes.append(str(i))
+for i in range(26):  # A-Z
+    classes_nomes.append(chr(65 + i))
+for i in range(26):  # a-z
+    classes_nomes.append(chr(97 + i))
+
+# Salvar  as classes que existem nos dados
+classes_presentes = classes_nomes[:num_classes]
+np.save('classes_emnist.npy', classes_presentes)
+
+print(f"Mapeamento salvo: classes_emnist.npy")
+print(f"Primeiras 20 classes: {classes_presentes[:20]}")
+
+
+
+print("\n" + "="*80)
+print("CONVERSÃO CONCLUÍDA COM SUCESSO!")
+print("="*80)
+
+print(f"""
+Arquivos gerados:
+  emnist_X_train.npy       -> {X_train.shape[0]:,} imagens de treino
+  emnist_y_train.npy       -> {y_train.shape[0]:,} labels de treino
+  emnist_X_test.npy        -> {X_test.shape[0]:,} imagens de teste
+  emnist_y_test.npy        -> {y_test.shape[0]:,} labels de teste
+  classes_emnist.npy       -> {num_classes} classes mapeadas
+  emnist_amostras_convertidas.png
+
+Tempo total: {tempo_conversao:.1f}s
+
+Para usar no treinamento:
+  X_train = np.load('emnist_X_train.npy')
+  y_train = np.load('emnist_y_train.npy')
+  X_test = np.load('emnist_X_test.npy')
+  y_test = np.load('emnist_y_test.npy')
+  classes = np.load('classes_emnist.npy', allow_pickle=True)
+""")
+
+print("="*80)
