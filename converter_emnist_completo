@@ -1,0 +1,73 @@
+import numpy as np
+import tensorflow_datasets as tfds
+import time
+
+print("=" * 80)
+print("CONVERSÃO COMPLETA EMNIST -> NUMPY")
+print("Dataset completo: ~700k treino + ~116k teste")
+print("=" * 80)
+
+print("\nCarregando EMNIST completo do cache...")
+inicio = time.time()
+
+# Dataset em batches
+ds_train = tfds.load('emnist/byclass', split='train', as_supervised=True, batch_size=5000)
+ds_test = tfds.load('emnist/byclass', split='test', as_supervised=True, batch_size=5000)
+
+print(f"Carregado em {time.time() - inicio:.1f}s")
+
+print("\nConvertendo para NumPy (vai levar ~5 minutos)...")
+inicio = time.time()
+
+X_train_list = []
+y_train_list = []
+
+print("\nTreino:")
+for batch_idx, (images, labels) in enumerate(tfds.as_numpy(ds_train)):
+    X_train_list.append(images)
+    y_train_list.append(labels)
+    print(f"  Batch {batch_idx + 1}: {len(images)} imagens")
+
+X_train = np.concatenate(X_train_list, axis=0).squeeze()
+y_train = np.concatenate(y_train_list, axis=0)
+
+X_test_list = []
+y_test_list = []
+
+print("\nTeste:")
+for batch_idx, (images, labels) in enumerate(tfds.as_numpy(ds_test)):
+    X_test_list.append(images)
+    y_test_list.append(labels)
+    print(f"  Batch {batch_idx + 1}: {len(images)} imagens")
+
+X_test = np.concatenate(X_test_list, axis=0).squeeze()
+y_test = np.concatenate(y_test_list, axis=0)
+
+print(f"\nConversão: {time.time() - inicio:.1f}s")
+
+print("\nSalvando...")
+np.save('emnist_X_train_completo.npy', X_train)
+np.save('emnist_y_train_completo.npy', y_train)
+np.save('emnist_X_test_completo.npy', X_test)
+np.save('emnist_y_test_completo.npy', y_test)
+
+num_classes = len(np.unique(y_train))
+
+print(f"\nConcluído!")
+print(f"  Treino: {X_train.shape[0]:,} imagens")
+print(f"  Teste: {X_test.shape[0]:,} imagens")
+print(f"  Classes: {num_classes}")
+print(f"  Tamanho total: ~{(X_train.nbytes + X_test.nbytes) / 1024 / 1024:.0f} MB")
+
+classes_nomes = []
+for i in range(10):
+    classes_nomes.append(str(i))
+for i in range(26):
+    classes_nomes.append(chr(65 + i))
+for i in range(26):
+    classes_nomes.append(chr(97 + i))
+
+classes_presentes = classes_nomes[:num_classes]
+np.save('classes_emnist_completo.npy', classes_presentes)
+
+print("\nPronto para treinar!")
