@@ -1,0 +1,495 @@
+
+
+import os
+import sys
+import warnings
+
+warnings.filterwarnings('ignore')
+
+print("=" * 80)
+print(" SISTEMA DE LEITURA DE LAUDOS MÉDICOS")
+print("   Carregando modelo treinado...")
+print("=" * 80)
+
+
+try:
+    import numpy as np
+    import cv2
+    from PIL import Image
+    import matplotlib.pyplot as plt
+    from tensorflow import keras
+    import urllib.request
+    import pytesseract
+    import re
+    from datetime import datetime
+except ImportError as e:
+    print(f"\n Erro: Biblioteca não encontrada - {e}")
+    print("\n Instale as dependências faltantes:")
+    print("   pip install opencv-python pillow tensorflow pytesseract")
+    sys.exit(1)
+
+
+def carregar_modelo():
+    modelos_disponiveis = [
+        'modelo_ocr_laudos_cpu.h5',
+        'modelo_ocr_laudos_cpu.keras',
+        'modelo_ocr_laudos.h5'
+    ]
+
+    for modelo_path in modelos_disponiveis:
+        if os.path.exists(modelo_path):
+            try:
+                print(f"\n Carregando modelo: {modelo_path}")
+                modelo = keras.models.load_model(modelo_path)
+                print(f" Modelo carregado com sucesso!")
+                print(f"   Arquitetura: {len(modelo.layers)} camadas")
+                return modelo
+            except Exception as e:
+                print(f" Erro ao carregar {modelo_path}: {e}")
+                continue
+
+    print("\n ERRO: Nenhum modelo encontrado!")
+    print("   Certifique-se que você rodou o script de treinamento primeiro.")
+    print("   Arquivos procurados:")
+    for m in modelos_disponiveis:
+        print(f"   • {m}")
+    sys.exit(1)
+
+
+# Carregar modelo
+modelo = carregar_modelo()
+
+
+def baixar_imagem(url):
+    try:
+        print(f"\n Baixando imagem de: {url}")
+        req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
+        with urllib.request.urlopen(req) as response:
+            img_array = np.asarray(bytearray(response.read()), dtype=np.uint8)
+            img = cv2.imdecode(img_array, cv2.IMREAD_COLOR)
+
+        if img is None:
+            raise ValueError("Não foi possível decodificar a imagem")
+
+        print(" Imagem baixada com sucesso!")
+        return cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+    except Exception as e:
+        print(f" Erro ao baixar imagem: {e}")
+        return None
+
+
+def carregar_imagem_local(caminho):
+    try:
+        print(f"\n Carregando imagem: {caminho}")
+
+        if not os.path.exists(caminho):
+            raise FileNotFoundError(f"Arquivo não encontrado: {caminho}")
+
+        img = cv2.imread(caminho)
+        if img is None:
+            raise ValueError("Não foi possível ler a imagem")
+
+        print(" Imagem carregada com sucesso!")
+        return cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+    except Exception as e:
+        print(f" Erro ao carregar imagem: {e}")
+        return None
+
+
+def preprocessar_para_ocr(imagem):
+    print("\n️  Pré-processando imagem...")
+
+    # Converter para escala de cinza
+    if len(imagem.shape) == 3:
+        gray = cv2.cvtColor(imagem, cv2.COLOR_RGB2GRAY)
+    else:
+        gray = imagem.copy()
+
+    # Redimensionar se muito grande (otimização)
+    altura, largura = gray.shape
+    if largura > 2000:
+        fator = 2000 / largura
+        nova_largura = 2000
+        nova_altura = int(altura * fator)
+        gray = cv2.resize(gray, (nova_largura, nova_altura))
+        print(f"   Redimensionado: {largura}x{altura} → {nova_largura}x{nova_altura}")
+
+    # Aplicar threshold adaptativo
+    thresh = cv2.adaptiveThreshold(
+        gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+        cv2.THRESH_BINARY, 11, 2
+    )
+
+    # Remover ruído
+    denoised = cv2.fastNlMeansDenoising(thresh, None, 10, 7, 21)
+
+    # Detectar e corrigir inclinação
+    coords = np.column_stack(np.where(denoised > 0))
+    if len(coords) > 0:
+        angle = cv2.minAreaRect(coords)[-1]
+        if angle < -45:
+            angle = -(90 + angle)
+        else:
+            angle = -angle
+
+        if abs(angle) > 0.5:
+            (h, w) = denoised.shape
+            center = (w // 2, h // 2)
+            M = cv2.getRotationMatrix2D(center, angle, 1.0)
+            denoised = cv2.warpAffine(
+                denoised, M, (w, h),
+                flags=cv2.INTER_CUBIC,
+                borderMode=cv2.BORDER_REPLICATE
+            )
+            print(f"   Inclinação corrigida: {angle:.2f}°")
+
+    # Morfologia para melhorar caracteres
+    kernel = np.ones((2, 2), np.uint8)
+    processed = cv2.morphologyEx(denoised, cv2.MORPH_CLOSE, kernel)
+
+    print(" Pré-processamento concluído!")
+    return processed
+
+
+def extrair_texto_tesseract(imagem):
+    print("\n Extraindo texto com OCR...")
+
+    # Configuração do Tesseract
+    config = r'--oem 3 --psm 6'
+
+    try:
+        # Tentar em português
+        texto = pytesseract.image_to_string(imagem, lang='por', config=config)
+
+        if not texto.strip():
+            # Se não encontrou nada tentar em inglês
+            print("     Texto não encontrado em português, tentando inglês...")
+            texto = pytesseract.image_to_string(imagem, lang='eng', config=config)
+
+        if texto.strip():
+            print(f" Texto extraído: {len(texto)} caracteres")
+            return texto
+        else:
+            print("  Nenhum texto encontrado na imagem")
+            return ""
+
+    except Exception as e:
+        print(f" Erro no OCR: {e}")
+        print("\n Dica: Instale Tesseract-OCR:")
+        print("   Windows: https://github.com/UB-Mannheim/tesseract/wiki")
+        print("   Mac: brew install tesseract tesseract-lang")
+        print("   Linux: sudo apt-get install tesseract-ocr tesseract-ocr-por")
+        return ""
+
+
+def detectar_campos_medicos(texto):
+    print("\n🔍 Analisando campos do laudo...")
+
+    campos = {
+        'paciente': [],
+        'cid': [],
+        'diagnostico': [],
+        'data': [],
+        'medico': [],
+        'crm': []
+    }
+
+    linhas = texto.split('\n')
+
+    for linha in linhas:
+        linha_lower = linha.lower()
+
+        # Detectar nome do paciente
+        if any(palavra in linha_lower for palavra in ['paciente:', 'nome:']):
+            campos['paciente'].append(linha.strip())
+
+        # Detectar CID (formato: letra + números)
+        cids = re.findall(r'\b[A-Z]\d{2}\.?\d?\b', linha)
+        if cids:
+            campos['cid'].extend(cids)
+
+        # Detectar diagnóstico
+        if any(palavra in linha_lower for palavra in
+               ['diagnóstico', 'diagnostico', 'conclusão', 'conclusao', 'hipótese']):
+            campos['diagnostico'].append(linha.strip())
+
+        # Detectar datas
+        datas = re.findall(r'\d{2}/\d{2}/\d{4}|\d{2}-\d{2}-\d{4}', linha)
+        if datas:
+            campos['data'].extend(datas)
+
+        # Detectar médico
+        if any(palavra in linha_lower for palavra in ['dr.', 'dra.', 'médico', 'medico']):
+            campos['medico'].append(linha.strip())
+
+        # Detectar CRM
+        crm = re.findall(r'CRM[:\s-]*\d+', linha, re.IGNORECASE)
+        if crm:
+            campos['crm'].extend(crm)
+
+    total_campos = sum(1 for v in campos.values() if v)
+    print(f" {total_campos} tipo(s) de campo identificado(s)")
+
+    return campos
+
+
+def reconhecer_digitos_modelo(imagem):
+    print("\n Usando modelo de IA para reconhecer dígitos...")
+
+    try:
+        # Converter para escala de cinza se necessário
+        if len(imagem.shape) == 3:
+            gray = cv2.cvtColor(imagem, cv2.COLOR_RGB2GRAY)
+        else:
+            gray = imagem.copy()
+
+        # Detectar contornos de possíveis dígitos
+        _, thresh = cv2.threshold(gray, 127, 255, cv2.THRESH_BINARY_INV)
+        contornos, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+        digitos_encontrados = []
+
+        # Processar cada contorno
+        for cnt in contornos:
+            x, y, w, h = cv2.boundingRect(cnt)
+
+            # Filtrar por tamanho (provavelmente são dígitos)
+            if 10 < w < 100 and 20 < h < 100:
+                # Extrair região do dígito
+                digito_roi = gray[y:y + h, x:x + w]
+
+                # Redimensionar para 28x28 (formato do MNIST)
+                digito_resized = cv2.resize(digito_roi, (28, 28))
+
+                # Normalizar
+                digito_norm = digito_resized.reshape(1, 28, 28, 1).astype('float32') / 255.0
+
+                # Predição
+                pred = modelo.predict(digito_norm, verbose=0)
+                digito_pred = np.argmax(pred)
+                confianca = np.max(pred) * 100
+
+                if confianca > 70:  # Só considerar se confiança > 70%
+                    digitos_encontrados.append({
+                        'digito': digito_pred,
+                        'confianca': confianca,
+                        'posicao': (x, y)
+                    })
+
+        # Ordenar por posição (esquerda para direita, cima para baixo)
+        digitos_encontrados.sort(key=lambda d: (d['posicao'][1] // 50, d['posicao'][0]))
+
+        print(f" {len(digitos_encontrados)} dígito(s) reconhecido(s) pelo modelo")
+
+        return digitos_encontrados
+
+    except Exception as e:
+        print(f" Erro ao usar modelo: {e}")
+        return []
+
+
+def visualizar_resultados(img_original, img_processada, texto, campos, digitos):
+    print("\n📊 Gerando visualização dos resultados...")
+
+    fig = plt.figure(figsize=(16, 10))
+
+    # Layout: 2 linhas, 2 colunas
+    gs = fig.add_gridspec(2, 2, hspace=0.3, wspace=0.3)
+
+    # 1. Imagem Original
+    ax1 = fig.add_subplot(gs[0, 0])
+    ax1.imshow(img_original)
+    ax1.set_title('1. Imagem Original do Laudo', fontsize=12, fontweight='bold')
+    ax1.axis('off')
+
+    # 2. Imagem Pré-processada
+    ax2 = fig.add_subplot(gs[0, 1])
+    ax2.imshow(img_processada, cmap='gray')
+    ax2.set_title('2. Imagem Pré-processada (OCR)', fontsize=12, fontweight='bold')
+    ax2.axis('off')
+
+    # 3. Texto Extraído
+    ax3 = fig.add_subplot(gs[1, 0])
+    ax3.axis('off')
+    ax3.set_title('3. Texto Extraído (OCR)', fontsize=12, fontweight='bold')
+
+    texto_preview = texto[:500] + "..." if len(texto) > 500 else texto
+    if not texto.strip():
+        texto_preview = " Nenhum texto extraído\n\nPossíveis razões:\n• Imagem de baixa qualidade\n• Letra ilegível\n• Tesseract não instalado"
+
+    ax3.text(0.05, 0.95, texto_preview,
+             transform=ax3.transAxes,
+             fontsize=9,
+             verticalalignment='top',
+             fontfamily='monospace',
+             bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.3))
+
+    # 4. Campos Identificados
+    ax4 = fig.add_subplot(gs[1, 1])
+    ax4.axis('off')
+    ax4.set_title('4. Campos Identificados', fontsize=12, fontweight='bold')
+
+    campos_texto = " ANÁLISE DO LAUDO:\n\n"
+
+    if campos['cid']:
+        campos_texto += f" CIDs: {', '.join(set(campos['cid']))}\n\n"
+
+    if campos['data']:
+        campos_texto += f" Datas: {', '.join(set(campos['data']))}\n\n"
+
+    if campos['paciente']:
+        campos_texto += f" Paciente:\n   {campos['paciente'][0][:50]}\n\n"
+
+    if campos['diagnostico']:
+        campos_texto += f" Diagnóstico:\n   {len(campos['diagnostico'])} linha(s)\n\n"
+
+    if campos['crm']:
+        campos_texto += f"️ CRM: {', '.join(set(campos['crm']))}\n\n"
+
+    if digitos:
+        campos_texto += f" Dígitos (IA): {len(digitos)} encontrados\n"
+        campos_texto += f"   Exemplo: "
+        campos_texto += "".join(str(d['digito']) for d in digitos[:10])
+
+    if not any(campos.values()) and not digitos:
+        campos_texto += "️ Nenhum campo específico\n   identificado automaticamente\n\n"
+        campos_texto += " Dicas:\n"
+        campos_texto += "• Use imagem de melhor qualidade\n"
+        campos_texto += "• Certifique-se que o texto\n  está legível\n"
+        campos_texto += "• Laudos manuscritos são\n  mais difíceis de processar"
+
+    ax4.text(0.05, 0.95, campos_texto,
+             transform=ax4.transAxes,
+             fontsize=10,
+             verticalalignment='top',
+             fontfamily='monospace',
+             bbox=dict(boxstyle='round', facecolor='lightblue', alpha=0.3))
+
+    plt.suptitle('Análise Completa do Laudo Médico',
+                 fontsize=14, fontweight='bold', y=0.98)
+
+    # Salvar
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    filename = f'analise_laudo_{timestamp}.png'
+    plt.savefig(filename, dpi=150, bbox_inches='tight')
+    print(f" Visualização salva: {filename}")
+
+    plt.show()
+
+
+def processar_laudo(caminho_ou_url):
+    """
+    Função principal que processa um laudo médico
+    """
+    print("\n" + "=" * 80)
+    print(" PROCESSANDO LAUDO MÉDICO")
+    print("=" * 80)
+
+    if caminho_ou_url.startswith('http'):
+        img_original = baixar_imagem(caminho_ou_url)
+    else:
+        img_original = carregar_imagem_local(caminho_ou_url)
+
+    if img_original is None:
+        print("\n Não foi possível carregar a imagem. Abortando.")
+        return None
+
+    print(f"   Dimensões: {img_original.shape[1]}x{img_original.shape[0]} pixels")
+
+    img_processada = preprocessar_para_ocr(img_original)
+
+    texto = extrair_texto_tesseract(img_processada)
+
+    campos = detectar_campos_medicos(texto)
+
+    digitos = reconhecer_digitos_modelo(img_processada)
+
+    visualizar_resultados(img_original, img_processada, texto, campos, digitos)
+
+    # 7. Exibir resumo
+    print("\n" + "=" * 80)
+    print(" RESUMO DA ANÁLISE")
+    print("=" * 80)
+    print(f"\n Texto extraído: {len(texto)} caracteres")
+    print(f" CIDs encontrados: {len(campos['cid'])}")
+    print(f" Datas encontradas: {len(campos['data'])}")
+    print(f" Dígitos (IA): {len(digitos)}")
+
+    if campos['cid']:
+        print(f"\n CIDs identificados: {', '.join(set(campos['cid']))}")
+
+    if texto.strip():
+        print("\nPrimeiras 300 caracteres do texto:")
+        print("-" * 80)
+        print(texto[:300].strip())
+        if len(texto) > 300:
+            print("...")
+        print("-" * 80)
+
+    return {
+        'imagem_original': img_original,
+        'imagem_processada': img_processada,
+        'texto': texto,
+        'campos': campos,
+        'digitos': digitos
+    }
+
+
+
+def main():
+    print("\n" + "=" * 80)
+    print(" SISTEMA DE LEITURA DE LAUDOS MÉDICOS")
+    print("   Projeto de Extensão - Escritório de Advocacia")
+    print("=" * 80)
+
+    print("\n EXEMPLOS DE USO:")
+    print("\n1. URL da internet:")
+    print("   https://exemplo.com/laudo.jpg")
+    print("\n2. Arquivo local:")
+    print("   C:\\Users\\SeuNome\\Downloads\\laudo.jpg")
+    print("   /home/usuario/imagens/laudo.jpg")
+    print("   laudo.jpg  (se estiver na mesma pasta)")
+
+    print("\n" + "-" * 80)
+
+    caminho = input("\n Digite o caminho ou URL da imagem do laudo: ").strip()
+
+    if not caminho:
+        print("\n Nenhum caminho fornecido. Abortando.")
+        return
+
+    resultado = processar_laudo(caminho)
+
+    if resultado:
+        print("\n" + "=" * 80)
+        print(" PROCESSAMENTO CONCLUÍDO COM SUCESSO!")
+        print("=" * 80)
+        print("\n Um gráfico com os resultados foi gerado e salvo.")
+        print(" Arquivo salvo: analise_laudo_[timestamp].png")
+    else:
+        print("\n" + "=" * 80)
+        print(" PROCESSAMENTO FALHOU")
+        print("=" * 80)
+
+    print("\n" + "-" * 80)
+    resposta = input("\n Deseja processar outro laudo? (s/n): ").strip().lower()
+
+    if resposta == 's' or resposta == 'sim':
+        main()
+    else:
+        print("\n Obrigado por usar o sistema!")
+        print("=" * 80)
+
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        print("\n\n  Processo interrompido pelo usuário.")
+        print(" Até logo!")
+    except Exception as e:
+        print(f"\n Erro inesperado: {e}")
+        import traceback
+
+        traceback.print_exc()
